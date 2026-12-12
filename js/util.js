@@ -17,7 +17,7 @@ export function initials(name) {
 }
 
 export function avatar(name, color = 0, cls = '') {
-  const [a, b] = GRADS[Math.abs(color) % GRADS.length];
+  const [a, b] = GRADS[Math.abs(color | 0) % GRADS.length];
   return `<div class="ava ${cls}" style="background:linear-gradient(135deg,${a},${b})">${esc(initials(name))}</div>`;
 }
 

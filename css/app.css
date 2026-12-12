@@ -253,3 +253,8 @@ input, textarea, select { font: inherit; color: inherit; }
   .bn button { margin-left: 30px; }
 }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
+
+/* кнопка «Включить звук»: автозапуск аудио собеседников заблокирован браузером */
+
+.audio-prompt { position: fixed; left: 50%; top: calc(16px + env(safe-area-inset-top)); transform: translateX(-50%); z-index: 70; background: var(--red); color: #fff; padding: 12px 20px; border-radius: 24px; font-weight: 600; font-size: 15px; box-shadow: var(--shadow); }
+.audio-prompt.update-prompt { background: var(--green); }

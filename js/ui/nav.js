@@ -57,7 +57,7 @@ function openRoomView() {
 }
 
 const srvIcon = (g) => {
-  const [a, b] = GRADS[g.color % GRADS.length];
+  const [a, b] = GRADS[Math.abs(g.color | 0) % GRADS.length];
   return `<span class="srv" style="background:linear-gradient(135deg,${a},${b})">${esc(initials(g.name))}</span>`;
 };
 

@@ -14,6 +14,8 @@ let replyTo = null;
 let lastTyping = 0;
 let recView = null;
 let recHold = 0;
+let recStarting = false; // идёт getUserMedia: второй pointerdown не стартует запись
+let recAbort = false; // отпустили кнопку / сменили беседу, пока шёл getUserMedia
 let stick = true;
 
 const EMOJI = '😀 😂 🥹 😍 😘 😎 🤔 😴 😭 😡 👍 👎 👏 🙏 💪 🔥 ❤️ 💔 ✨ 🎉 ✅ ❌ 👀 🤝 😅 🙂 😉 😇 🤩 🥳 😢 😱 🤯 🙈 💯 ⭐ ☕ 🍕 🎁 📞 📷 🎧 💬 🌙 ☀️ 🌹 🚀 💸'.split(' ');
@@ -197,11 +199,13 @@ export function appendMessage(id) {
   if (!m || !ui.view || box.dataset.key !== S.chatKey(ui.view) || box.querySelector(`[data-id="${CSS.escape(id)}"]`)) return;
   box.querySelector('.intro')?.remove();
   const near = box.scrollHeight - box.scrollTop - box.clientHeight < 200 || m.mine;
-  const lastEl = $$('.msg', box).pop();
+  // Последняя строка — с конца ленты (перед ней может стоять разделитель даты), а не обход всех .msg.
+  let lastEl = box.lastElementChild;
+  while (lastEl && !lastEl.classList.contains('msg')) lastEl = lastEl.previousElementSibling;
   const prev = lastEl ? S.message(lastEl.dataset.id) : null;
   box.insertAdjacentHTML('beforeend', rows([m], prev));
   if (!box.dataset.first) box.dataset.first = m.ts;
-  hydrate(box);
+  if (box.lastElementChild) hydrate(box.lastElementChild); // только вставленный узел
   if (near) requestAnimationFrame(() => (box.scrollTop = box.scrollHeight));
   else toast('Новое сообщение ↓');
 }
@@ -312,18 +316,28 @@ function setReply(id) {
 }
 
 async function recordStart() {
-  if (isRecording() || !ui.view) return;
+  if (recStarting || isRecording() || !ui.view) return;
+  recStarting = true;
+  recAbort = false;
   recView = ui.view;
   try {
-    await startRec((lvl, t) => {
+    const started = await startRec((lvl, t) => {
       $('#recTime').textContent = dur(t);
       const w = $('#recWave');
       w.insertAdjacentHTML('beforeend', `<i style="height:${Math.max(3, lvl * 26)}px"></i>`);
       if (w.children.length > 80) w.firstElementChild.remove();
     });
+    if (!started) return; // запись уже идёт — не трогаем её состояние
+    if (recAbort) {
+      recView = null;
+      await stopRec(false); // отменили, пока ждали микрофон — сразу гасим поток
+      return;
+    }
   } catch {
     recView = null;
     return toast('Нет доступа к микрофону');
+  } finally {
+    recStarting = false;
   }
   $('#recWave').innerHTML = '';
   $('#composer').classList.add('recording');
@@ -340,6 +354,7 @@ async function recordStop(send) {
 
 // Смена беседы: запись голосового и черновой ответ не переносятся в другой чат.
 export function onViewChange(prev, next) {
+  if (recStarting) recAbort = true;
   if (isRecording()) recordStop(false);
   if (prev && next && S.chatKey(prev) === S.chatKey(next)) return;
   replyTo = null;
@@ -469,6 +484,8 @@ export function initChat() {
   });
   sb.addEventListener('pointerup', () => {
     if (sb.classList.contains('has-text')) return sendText();
+    // Короткое нажатие — режим «без удержания»: запись должна начаться, даже если разрешение ещё спрашивают.
+    if (recStarting && Date.now() - recHold > 450) recAbort = true;
     if (isRecording() && Date.now() - recHold > 450) recordStop(true);
   });
   sb.addEventListener('contextmenu', (e) => e.preventDefault());

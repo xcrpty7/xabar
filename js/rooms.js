@@ -9,6 +9,7 @@ const emit = (type, detail) => rtc.dispatchEvent(new CustomEvent(type, { detail 
 export const MAX_ROOM = 8;
 const RING_MS = 45000;
 const RETRY_MS = 7000;
+const OFFER_WAIT = 15000; // вызов без ответа столько — закрываем и звоним заново
 let ctx = null; // { net, me(), targets(room) -> [u], allowed(u, room) -> bool, logCall(u, out, meta), name(u), notify, toast }
 
 const st = {
@@ -52,8 +53,9 @@ const audioC = () => ({
   echoCancellation: true, noiseSuppression: dev().ns !== false, autoGainControl: true, channelCount: 1,
   ...(dev().mic ? { deviceId: { ideal: dev().mic } } : {}),
 });
+const VIDEO = { width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30 } };
 const videoC = (facing) => ({
-  width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30 },
+  ...VIDEO,
   ...(facing ? { facingMode: facing } : dev().cam ? { deviceId: { ideal: dev().cam } } : { facingMode: 'user' }),
 });
 function applySink(el) {
@@ -107,9 +109,7 @@ function blankVideo() {
 }
 
 function silentAudio() {
-  const ac = new (window.AudioContext || window.webkitAudioContext)();
-  const dst = ac.createMediaStreamDestination();
-  return dst.stream.getAudioTracks()[0];
+  return audioCtx().createMediaStreamDestination().stream.getAudioTracks()[0];
 }
 
 async function buildLocal(cam) {
@@ -300,7 +300,7 @@ function checkAlone() {
 
 // ---------- сетка соединений ----------
 function peer(u) {
-  if (!st.peers.has(u)) st.peers.set(u, { av: null, avTry: 0, stream: null, audio: null, screenIn: null, screenOut: null, screen: null, rtt: null, lost: 0, recv: 0, discAt: 0 });
+  if (!st.peers.has(u)) st.peers.set(u, { av: null, avTry: 0, stream: null, audio: null, screenIn: null, screenOut: null, screenTry: 0, screen: null, rtt: null, lost: 0, recv: 0, discAt: 0 });
   return st.peers.get(u);
 }
 
@@ -310,12 +310,25 @@ function ensure() {
   const here = [...(st.presence.get(st.room.key)?.keys() || [])].filter((u) => u !== me && ctx.net.isOnline(u));
   for (const u of here) {
     const p = peer(u);
+    // Оффер потерялся или собеседник отклонил вызов: у неоткрытого соединения PeerJS не шлёт close — обнуляем сами.
+    // Обработчики старого вызова сверяют p.av / p.screenOut со своим mc и новый не трогают.
+    if (p.av && !p.stream && me < u && Date.now() - p.avTry > OFFER_WAIT) {
+      const o = p.av;
+      p.av = null;
+      closeQuiet(o);
+    }
     if (!p.av && me < u && Date.now() - p.avTry > RETRY_MS) {
       p.avTry = Date.now();
       const mc = ctx.net.call(u, st.local, { room: st.room.key, kind: 'av' }, opusTune);
       if (mc) wireAv(u, p, mc);
     }
+    if (p.screenOut && !p.screenOut.open && Date.now() - p.screenTry > OFFER_WAIT) {
+      const o = p.screenOut;
+      p.screenOut = null;
+      closeQuiet(o);
+    }
     if (st.screen && !p.screenOut) {
+      p.screenTry = Date.now();
       const mc = ctx.net.call(u, st.screen, { room: st.room.key, kind: 'screen' });
       if (mc) {
         p.screenOut = mc;
@@ -377,7 +390,7 @@ function wireAv(u, p, mc) {
     p.audio.srcObject = s;
     p.audio.muted = st.deaf;
     applySink(p.audio);
-    p.audio.play().catch(() => emit('autoplay'));
+    p.audio.play().catch((e) => e?.name === 'NotAllowedError' && emit('autoplay')); // AbortError при смене потока — не повод
     watchLevel(u, s);
     tune(mc.peerConnection, 'av');
     if (!st.connectedOnce) {
@@ -465,36 +478,59 @@ async function replaceVideo(track) {
   st.local.addTrack(track);
 }
 
-export async function toggleCam(facing) {
-  if (!st.room || !st.local) return;
-  if (st.cam && !facing) {
-    const t = st.camTrack;
+const getCam = async (c) => (await navigator.mediaDevices.getUserMedia({ video: c })).getVideoTracks()[0];
+
+// true — открыта именно запрошенная камера.
+export async function toggleCam(face) {
+  if (!st.room || !st.local || st.camBusy) return false; // двойное нажатие не открывает две камеры
+  st.camBusy = true;
+  try {
+    return await switchCam(face);
+  } finally {
+    st.camBusy = false;
+  }
+}
+
+async function switchCam(face) {
+  const local = st.local;
+  const old = st.camTrack;
+  if (st.cam && !face) {
     st.camTrack = null;
     st.cam = false;
     await replaceVideo(blankVideo());
-    t && t.stop();
-  } else {
-    let t;
-    try {
-      t = (await navigator.mediaDevices.getUserMedia({ video: videoC(facing) })).getVideoTracks()[0];
-    } catch {
-      return ctx.toast('Нет доступа к камере');
-    }
-    if (!st.room) return t.stop();
-    const old = st.camTrack;
+    old && old.stop();
+    broadcast();
+    emit('update');
+    return true;
+  }
+  // На части Android две камеры сразу не открываются (NotReadableError): сначала отпускаем старую.
+  const back = old?.getSettings?.().deviceId;
+  old && old.stop();
+  let t = await getCam(videoC(face)).catch(() => null);
+  const ok = !!t;
+  if (!t && old) t = await getCam(back ? { ...VIDEO, deviceId: { exact: back } } : videoC(facing)).catch(() => null);
+  if (st.local !== local) return t && t.stop(), false; // вышли из комнаты, пока ждали камеру
+  if (t) {
     st.camTrack = t;
     st.cam = true;
+    facing = t.getSettings?.().facingMode || (ok && face) || facing;
     await replaceVideo(t);
-    old && old.stop();
+  } else if (old) {
+    st.camTrack = null; // старая уже остановлена — не оставляем мёртвую дорожку
+    st.cam = false;
+    await replaceVideo(blankVideo());
   }
-  broadcast();
-  emit('update');
+  if (!ok) ctx.toast(t ? 'Не удалось переключить камеру' : 'Нет доступа к камере');
+  if (t || old) {
+    broadcast();
+    emit('update');
+  }
+  return ok;
 }
 
 let facing = 'user';
 export function flipCam() {
-  facing = facing === 'user' ? 'environment' : 'user';
-  return toggleCam(facing);
+  return toggleCam(facing === 'user' ? 'environment' : 'user');
 }
 
 export const canShare = () => !!navigator.mediaDevices?.getDisplayMedia;
@@ -545,6 +581,8 @@ export const isDeaf = () => st.deaf;
 // ---------- личные звонки ----------
 export async function callDm(u, video) {
   if (st.room && st.room.kind === 'dm' && st.room.peer === u) return;
+  // Он уже звонит нам: перезвон = ответ. Иначе карточка висит, а через 45 с в журнале ложный «пропущенный».
+  if (st.incoming && st.incoming.u === u) return accept(video);
   if (!ctx.net.ready) return ctx.toast('Нет связи с сетью — подождите пару секунд');
   if (!ctx.net.isOnline(u)) return ctx.toast('Собеседник не в сети — позвонить можно, когда он онлайн');
   const key = dmKey(ctx.me(), u);
@@ -599,17 +637,31 @@ function endIncoming(stt) {
   emit('incoming', null);
 }
 
-// ---------- индикатор речи ----------
+// ---------- звук ----------
+// Один AudioContext на всё (индикатор речи, тихий микрофон): браузеры ограничивают их число.
 let ac = null;
+function audioCtx() {
+  ac = ac || new (window.AudioContext || window.webkitAudioContext)();
+  if (ac.state === 'suspended') ac.resume().catch(() => {});
+  return ac;
+}
+
+// Браузер не дал автозапуск звука (событие 'autoplay'): вызывать из обработчика нажатия.
+export function resumeAudio() {
+  for (const p of st.peers.values()) if (p.audio && p.audio.srcObject) p.audio.play().catch((e) => e?.name === 'NotAllowedError' && emit('autoplay'));
+  if (ac && ac.state === 'suspended') ac.resume().catch(() => {});
+  emit('resume'); // сцена перезапускает свои <video> (у демонстрации экрана свой звук)
+}
+
+// ---------- индикатор речи ----------
 const meters = new Map(); // u -> { an, buf, src, hold }
 function watchLevel(u, stream) {
   unwatch(u);
   try {
-    ac = ac || new (window.AudioContext || window.webkitAudioContext)();
-    if (ac.state === 'suspended') ac.resume().catch(() => {});
+    const a = audioCtx();
     if (!stream.getAudioTracks().length) return;
-    const src = ac.createMediaStreamSource(stream);
-    const an = ac.createAnalyser();
+    const src = a.createMediaStreamSource(stream);
+    const an = a.createAnalyser();
     an.fftSize = 512;
     src.connect(an);
     meters.set(u, { an, src, buf: new Uint8Array(an.fftSize), hold: 0 });

@@ -41,6 +41,8 @@ export function initStage() {
     if (a === 'accept') acceptAndOpen(false);
     if (a === 'video') acceptAndOpen(true);
   });
+  // Пользователь нажал «Включить звук» (R.resumeAudio): запускаем видео, которым браузер не дал стартовать.
+  R.rtc.addEventListener('resume', () => $$('#tiles video').forEach((v) => v.srcObject && v.paused && v.play().catch(() => {})));
 }
 
 async function acceptAndOpen(video) {
@@ -140,12 +142,14 @@ function paintTile(el, w, me) {
     stream = p.stream;
     hasVideo = true;
   }
+  // Звук людей играет отдельный <audio>; у чужой демонстрации свой звук (вкладка/система).
+  // muted ставим до play(): от него зависит, разрешит ли браузер автозапуск.
+  video.muted = !w.screen || p.u === me || R.isDeaf();
   if (video.srcObject !== stream) {
     video.srcObject = stream;
-    if (stream) video.play().catch(() => {});
+    // Со звуком без нажатия браузер может не запустить — просим кнопку «Включить звук» (её показывает app.js).
+    if (stream) video.play().catch((e) => e?.name === 'NotAllowedError' && !video.muted && R.rtc.dispatchEvent(new CustomEvent('autoplay')));
   }
-  // Звук людей играет отдельный <audio>; у чужой демонстрации свой звук (вкладка/система).
-  video.muted = !w.screen || p.u === me || R.isDeaf();
   el.classList.toggle('has-video', hasVideo);
   el.classList.toggle('screen', w.screen);
   el.classList.toggle('mirror', !w.screen && p.u === me);

@@ -6,31 +6,47 @@ const pickMime = () =>
     (m) => window.MediaRecorder && MediaRecorder.isTypeSupported(m)
   ) || '';
 
+const stopStream = (stream) => stream.getTracks().forEach((t) => t.stop());
+
+// true — запись пошла; false — уже идёт другая (новый поток закрыт, микрофон не залипает).
 export async function startRec(onLevel) {
+  if (rec) return false;
   const stream = await navigator.mediaDevices.getUserMedia({
     audio: { echoCancellation: true, noiseSuppression: true },
   });
-  const mime = pickMime();
-  const mr = new MediaRecorder(stream, mime ? { mimeType: mime, audioBitsPerSecond: 32000 } : {});
-  const chunks = [];
-  mr.ondataavailable = (e) => e.data.size && chunks.push(e.data);
-  const ac = new (window.AudioContext || window.webkitAudioContext)();
-  const an = ac.createAnalyser();
-  an.fftSize = 512;
-  ac.createMediaStreamSource(stream).connect(an);
-  const buf = new Uint8Array(an.fftSize);
-  const levels = [];
-  const t0 = performance.now();
-  const timer = setInterval(() => {
-    an.getByteTimeDomainData(buf);
-    let sum = 0;
-    for (const v of buf) sum += ((v - 128) / 128) ** 2;
-    const lvl = Math.min(1, Math.sqrt(sum / buf.length) * 3.2);
-    levels.push(lvl);
-    onLevel && onLevel(lvl, (performance.now() - t0) / 1000);
-  }, 70);
-  mr.start(250);
-  rec = { mr, stream, ac, chunks, levels, t0, timer, mime: mr.mimeType || mime || 'audio/webm' };
+  if (rec) {
+    stopStream(stream);
+    return false;
+  }
+  let ac = null;
+  try {
+    const mime = pickMime();
+    const mr = new MediaRecorder(stream, mime ? { mimeType: mime, audioBitsPerSecond: 32000 } : {});
+    const chunks = [];
+    mr.ondataavailable = (e) => e.data.size && chunks.push(e.data);
+    ac = new (window.AudioContext || window.webkitAudioContext)();
+    const an = ac.createAnalyser();
+    an.fftSize = 512;
+    ac.createMediaStreamSource(stream).connect(an);
+    const buf = new Uint8Array(an.fftSize);
+    const levels = [];
+    const t0 = performance.now();
+    const timer = setInterval(() => {
+      an.getByteTimeDomainData(buf);
+      let sum = 0;
+      for (const v of buf) sum += ((v - 128) / 128) ** 2;
+      const lvl = Math.min(1, Math.sqrt(sum / buf.length) * 3.2);
+      levels.push(lvl);
+      onLevel && onLevel(lvl, (performance.now() - t0) / 1000);
+    }, 70);
+    mr.start(250);
+    rec = { mr, stream, ac, chunks, levels, t0, timer, mime: mr.mimeType || mime || 'audio/webm' };
+    return true;
+  } catch (e) {
+    stopStream(stream);
+    ac?.close().catch(() => {});
+    throw e;
+  }
 }
 
 export function isRecording() {
@@ -44,7 +60,7 @@ export function stopRec(keep) {
   clearInterval(r.timer);
   return new Promise((resolve) => {
     r.mr.onstop = () => {
-      r.stream.getTracks().forEach((t) => t.stop());
+      stopStream(r.stream);
       r.ac.close();
       const duration = (performance.now() - r.t0) / 1000;
       if (!keep || duration < 0.6) return resolve(null);

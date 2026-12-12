@@ -16,6 +16,9 @@ const OPEN_TIMEOUT = 15000; // неоткрытое соединение зак�
 const PING_EVERY = 10000;
 const DEAD_AFTER = 75000;
 const BACKOFF = [3000, 8000, 15000, 30000, 60000];
+const RECONNECT = [1500, 3000, 6000, 12000, 30000]; // пауза перед повтором связи с сигнальным сервером
+const HANG_MS = 20000; // подключение к сигнальному серверу висит дольше — рвём и пробуем снова
+const KEY_PAUSE = 10 * 60000; // ключ не прошёл проверку — сами не звоним (снимает connect(u, true))
 
 export class Net extends EventTarget {
   /** hooks: { hello(u, nonce) -> Promise<object>, check(u, d, myNonce) -> Promise<'ok'|'warn'|'bad'> } */
@@ -27,8 +30,13 @@ export class Net extends EventTarget {
     this.conns = new Map(); // u -> Set<DataConnection> (только проверенные)
     this.pending = new Map(); // u -> DataConnection в процессе открытия
     this.fails = new Map(); // u -> { n, next }
+    this.blocked = new Map(); // u -> до какого времени не звоним сами (ключ сменился или подпись неверна)
     this.ready = false;
     this.idRetries = 0;
+    this.tries = 0; // неудачные попытки связи с сигнальным сервером подряд
+    this.connAt = 0;
+    this.stopped = false;
+    this.invalid = false;
     this.pinger = setInterval(() => this.heartbeat(), PING_EVERY);
   }
 
@@ -38,11 +46,18 @@ export class Net extends EventTarget {
 
   start() {
     clearTimeout(this.restartTimer);
+    this.restartTimer = null;
+    if (this.stopped) return;
     const peer = new window.Peer(pid(this.me.username), { debug: 0, config: ICE });
     this.peer = peer;
+    this.connAt = Date.now();
     peer.on('open', () => {
+      if (peer !== this.peer) return;
+      clearTimeout(this.restartTimer); // запоздалый restart не должен убить живой Peer
+      this.restartTimer = null;
       this.ready = true;
       this.idRetries = 0;
+      this.tries = 0;
       this.fails.clear();
       this.emit('status', 'online');
     });
@@ -53,15 +68,32 @@ export class Net extends EventTarget {
       if (!u || !this.isOnline(u)) return setTimeout(() => mc.close(), 0);
       this.emit('call', { u, mc });
     });
+    // Пропал только сигнальный сервер: Peer жив, data-каналы и звонки идут напрямую — их не трогаем, лишь reconnect().
     peer.on('disconnected', () => {
+      if (peer !== this.peer) return; // это наш restart() или stop()
       this.ready = false;
-      this.emit('status', 'reconnecting');
-      this.reconnectSoon(1500);
+      if (this.invalid) return; // ник не подходит PeerJS — повторять бесполезно, статус 'invalid' не затираем
+      this.emit('status', this.downStatus());
+      this.reconnectSoon(this.retryIn());
     });
+    // Peer уничтожила сама PeerJS (ошибка до первого open) — нужен новый.
     peer.on('close', () => {
+      if (peer !== this.peer) return;
       this.ready = false;
+      clearTimeout(this.recTimer);
+      this.recTimer = null;
+      if (!this.invalid) this.restart(this.retryIn());
     });
     peer.on('error', (e) => this.onError(peer, e));
+  }
+
+  downStatus() {
+    return this.idRetries > 4 ? 'taken' : navigator.onLine === false ? 'offline' : 'reconnecting';
+  }
+
+  retryIn() {
+    if (this.idRetries) return this.idRetries > 4 ? 30000 : 4000;
+    return RECONNECT[Math.min(this.tries, RECONNECT.length - 1)];
   }
 
   onError(peer, e) {
@@ -73,22 +105,24 @@ export class Net extends EventTarget {
         return;
       }
       case 'unavailable-id':
-        // Часто это наша же прошлая сессия, которую сервер ещё не отпустил: пробуем ещё.
+        // Часто это наша же прошлая сессия, которую сервер ещё не отпустил: пробуем ещё (пауза — retryIn()).
         this.ready = false;
         this.idRetries++;
-        this.emit('status', this.idRetries > 4 ? 'taken' : 'reconnecting');
-        this.restart(this.idRetries > 4 ? 30000 : 4000);
+        this.emit('status', this.downStatus());
         return;
       case 'invalid-id':
+        this.invalid = true;
         this.emit('status', 'invalid');
         return;
       case 'network':
       case 'server-error':
       case 'socket-error':
       case 'socket-closed':
+        // Peer здесь не пересоздаём: destroy() закрыл бы все живые соединения и звонки.
+        // Сразу после ошибки PeerJS сама делает disconnect() (Peer уже открывался) или destroy(),
+        // дальше работают обработчики 'disconnected' (reconnect) и 'close' (новый Peer).
         this.ready = false;
-        this.emit('status', navigator.onLine ? 'reconnecting' : 'offline');
-        this.restart(5000);
+        this.emit('status', this.downStatus());
         return;
       default:
         console.warn('peer error', e.type, e.message);
@@ -98,46 +132,76 @@ export class Net extends EventTarget {
   reconnectSoon(ms) {
     clearTimeout(this.recTimer);
     this.recTimer = setTimeout(() => {
+      this.recTimer = null;
       const p = this.peer;
-      if (!p || p.destroyed) return this.restart(0);
-      if (p.disconnected) {
-        try {
-          p.reconnect();
-        } catch {
-          this.restart(2000);
-        }
+      if (!p || p.destroyed) return this.restartTimer || this.restart(0);
+      if (!p.disconnected) return;
+      this.tries++;
+      this.connAt = Date.now();
+      try {
+        p.reconnect();
+      } catch {
+        this.restart(2000);
       }
     }, ms);
   }
 
+  // Новый Peer — только когда старый уже уничтожен: destroy() рвёт все соединения и звонки.
   restart(ms) {
+    if (this.stopped) return;
     clearTimeout(this.restartTimer);
     this.restartTimer = setTimeout(() => {
+      this.restartTimer = null;
+      clearTimeout(this.recTimer);
+      this.recTimer = null;
       const old = this.peer;
       this.peer = null;
       try {
         old && old.destroy();
       } catch {}
       for (const u of [...this.conns.keys()]) this.drop(u);
+      // Неоткрытые соединения умерли со старым Peer, а 'close' у них не бывает — иначе connect() их ждал бы.
+      this.pending.clear();
+      this.tries++;
       this.start();
     }, ms);
+  }
+
+  // Подстраховка из heartbeat: зависшее подключение к серверу рвём (Peer жив), пропущенный повтор планируем.
+  watchServer() {
+    if (this.stopped || this.invalid || this.restartTimer || this.recTimer) return;
+    const p = this.peer;
+    if (!p || p.destroyed) return this.restart(0);
+    if (p.disconnected) return this.reconnectSoon(0);
+    if (!p.open && Date.now() - this.connAt > HANG_MS) {
+      try {
+        p.disconnect(); // -> 'disconnected' -> reconnect()
+      } catch {}
+    }
   }
 
   // Вызывается при возврате приложения на экран и при появлении сети.
   wake() {
     this.fails.clear();
+    this.tries = 0;
+    if (this.stopped) return;
     if (!this.peer || this.peer.destroyed) return this.restart(0);
     if (this.peer.disconnected) this.reconnectSoon(0);
   }
 
   stop() {
+    this.stopped = true;
+    this.ready = false;
     clearInterval(this.pinger);
     clearTimeout(this.restartTimer);
     clearTimeout(this.recTimer);
+    const p = this.peer;
+    this.peer = null; // обработчики старого Peer не поднимут новый
     try {
-      this.peer && this.peer.destroy();
+      p && p.destroy();
     } catch {}
     this.conns.clear();
+    this.pending.clear();
   }
 
   isOnline(u) {
@@ -164,7 +228,11 @@ export class Net extends EventTarget {
   }
 
   connect(u, force) {
+    // Блок по ключу снимает только «Доверять новому ключу» (force = 'trust'); обычный force
+    // (переподключение к серверу, приглашение) обходит лишь бэкофф, иначе блок слетал бы при каждом online.
+    if (force === 'trust') this.blocked.delete(u);
     if (!this.ready || !this.peer || u === this.me.username || this.isOnline(u) || this.pending.has(u)) return;
+    if (this.blocked.get(u) > Date.now()) return;
     const f = this.fails.get(u);
     if (!force && f && Date.now() < f.next) return;
     const c = this.peer.connect(pid(u), { reliable: true, serialization: 'binary' });
@@ -201,7 +269,7 @@ export class Net extends EventTarget {
         this.hooks.hello(u, d.n).then((h) => c.open && c.send(h)).catch((e) => console.warn('hello', e));
         return;
       }
-      if (c.ok) return this.emit('data', { u, d });
+      if (c.ok) return this.pass(u, d);
       if (d.t === 'hello' && !c.checking) return this.verify(u, c, d);
       if (c.buf.length < 300) c.buf.push(d); // пришло раньше, чем проверили подпись
     });
@@ -222,7 +290,14 @@ export class Net extends EventTarget {
     if (!c.open) return;
     if (verdict !== 'ok') {
       if (verdict === 'warn') this.emit('keywarn', u);
-      return setTimeout(() => c.close(), 200);
+      // Без паузы keepConnected открывал бы новое RTCPeerConnection каждые 4 с.
+      this.blocked.set(u, Date.now() + KEY_PAUSE);
+      this.failed(u);
+      // И просим другую сторону не стучаться к нам: наш ключ у неё проходит, сама она не остановится.
+      try {
+        c.send({ t: 'hold' });
+      } catch {}
+      return setTimeout(() => c.close(), 300);
     }
     const wasOnline = this.isOnline(u);
     c.ok = true;
@@ -232,7 +307,15 @@ export class Net extends EventTarget {
     this.conns.get(u).add(c);
     this.emit('data', { u, d });
     if (!wasOnline) this.emit('online', u);
-    for (const x of c.buf.splice(0)) this.emit('data', { u, d: x });
+    for (const x of c.buf.splice(0)) this.pass(u, x);
+  }
+
+  // Данные проверенного собеседника. «hold» — он не принял наш ключ: не звоним ему сами 10 минут
+  // (входящие от него принимаем — после «Доверять» он подключится сам).
+  pass(u, d) {
+    if (d.t !== 'hold') return this.emit('data', { u, d });
+    this.blocked.set(u, Date.now() + KEY_PAUSE);
+    this.drop(u);
   }
 
   drop(u) {
@@ -245,6 +328,7 @@ export class Net extends EventTarget {
   }
 
   heartbeat() {
+    this.watchServer();
     const now = Date.now();
     for (const [u, set] of this.conns) {
       for (const c of set) {

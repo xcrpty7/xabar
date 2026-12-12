@@ -12,6 +12,9 @@ import * as M from './ui/modals.js';
 
 const { state, bus } = S;
 let swReg = null;
+// Глушим только догрузку истории сервера: часы собеседника могут отставать, а личное сообщение — честно
+// пролежать в его очереди часы (P2P). Звук и так не чаще раза в секунду, уведомления схлопываются по чату.
+const OLD_MSG_MS = 12 * 3600e3;
 ui.netStatus = 'connecting';
 
 ui.render = batcher({
@@ -56,7 +59,11 @@ async function boot() {
     return toast('Не удалось открыть базу SQLite: ' + (e.message || e));
   }
   if ('serviceWorker' in navigator) {
+    const hadSw = !!navigator.serviceWorker.controller;
     navigator.serviceWorker.register('sw.js').then((r) => (swReg = r)).catch(() => {});
+    // Новый service worker встал (вышла новая версия) — предлагаем перезапуск, а не перезагружаем сами:
+    // может идти звонок или набираться сообщение.
+    navigator.serviceWorker.addEventListener('controllerchange', () => hadSw && showUpdatePrompt());
     navigator.serviceWorker.addEventListener('message', (e) => openTarget(e.data?.open));
   }
   state.me = await S.loadMe();
@@ -99,6 +106,7 @@ function start() {
   net.start();
   setInterval(() => keepConnected(false), 4000);
   wireEvents();
+  watchNarrow();
   renderAll();
   handleHash();
   if (!isMobile()) ui.openView({ type: 'dm', id: state.me.username });
@@ -164,7 +172,17 @@ function closeViewNow() {
   ui.view = null;
   renderAll();
 }
-ui.closeView = () => ui.closeLayer('view');
+// Закрыть беседу: если слоя истории нет (открыли в широкой раскладке) — закрываем напрямую.
+ui.closeView = () => (ui.layers.some((l) => l.name === 'view') ? ui.closeLayer('view') : closeViewNow());
+
+// Беседа открыта в широкой раскладке (телефон в альбомной) — при переходе в узкую
+// добавляем слой «view», иначе стрелка «назад» ничего не закроет.
+function watchNarrow() {
+  const mq = matchMedia('(max-width: 820px)');
+  mq.addEventListener('change', (e) => {
+    if (e.matches && ui.view && !ui.layers.some((l) => l.name === 'view')) ui.pushLayer('view', closeViewNow);
+  });
+}
 
 function renderLayout() {
   const app = $('#app');
@@ -211,11 +229,16 @@ window.addEventListener('popstate', () => {
 });
 
 // ---------- уведомления ----------
+let lastBlip = 0;
 function notify(title, body, target) {
   const viewing =
     !document.hidden && ui.view && ((target.dm && ui.view.type === 'dm' && ui.view.id === target.dm) || (target.ch && ui.view.id === target.ch));
   if (viewing) return;
-  blip();
+  const now = Date.now();
+  if (now - lastBlip > 1000) {
+    lastBlip = now;
+    blip();
+  }
   if (!document.hidden || window.Notification?.permission !== 'granted') return;
   const opts = { body, tag: 'xabar-' + (target.dm || target.ch), icon: 'icons/icon-192.png', badge: 'icons/icon-192.png', data: target };
   if (swReg) swReg.showNotification(title, opts).catch(() => {});
@@ -223,7 +246,18 @@ function notify(title, body, target) {
 }
 ui.notify = notify;
 
+// Бейдж считаем не чаще раза в 150 мс: на пачке входящих это дорогой пересчёт всех чатов.
+// Не rAF: в скрытой вкладке кадры не идут, а бейдж нужен именно там.
+let badgeTimer = 0;
 function updateBadge() {
+  if (badgeTimer) return;
+  badgeTimer = setTimeout(() => {
+    badgeTimer = 0;
+    paintBadge();
+  }, 150);
+}
+
+function paintBadge() {
   const dm = S.dmList().reduce((a, c) => a + (c.unread || 0), 0);
   const gr = S.groupList().reduce((a, g) => a + (g.unread || 0), 0);
   const total = dm + gr;
@@ -260,7 +294,7 @@ function wireEvents() {
     updateBadge();
     if (incoming) {
       const m = S.message(id);
-      if (!m) return;
+      if (!m || (m.gid && Date.now() - m.ts > OLD_MSG_MS)) return; // старая история сервера — без звука
       const who = S.contact(m.author).name;
       const body = m.kind === 'voice' ? '🎤 Голосовое сообщение' : m.kind === 'image' ? '🖼 Фото' : m.text;
       if (m.gid) {
@@ -283,13 +317,22 @@ function wireEvents() {
   });
   bus.addEventListener('rtc', (e) => R.onSignal(e.detail.u, e.detail.d));
 
-  R.rtc.addEventListener('update', () => ['stage', 'voice', 'side', 'head', 'user', 'layout'].forEach(ui.render));
+  R.rtc.addEventListener('update', () => {
+    if (!R.current()) $('#audioPrompt')?.remove(); // вышли из звонка — кнопка не нужна
+    ['stage', 'voice', 'side', 'head', 'user', 'layout'].forEach(ui.render);
+  });
   R.rtc.addEventListener('speaking', () => Stage.paintSpeaking());
   R.rtc.addEventListener('stats', () => Nav.paintStats());
   R.rtc.addEventListener('incoming', () => Stage.renderIncoming());
+  R.rtc.addEventListener('autoplay', showAudioPrompt);
 
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) return;
+    // Открытое неделями приложение само не проверяет обновления — проверяем не чаще раза в час.
+    if (swReg && Date.now() - (swReg.checked || 0) > 3600e3) {
+      swReg.checked = Date.now();
+      swReg.update().catch(() => {});
+    }
     state.net?.wake();
     if (ui.view) S.markRead(ui.view);
     updateBadge();
@@ -312,6 +355,38 @@ function wireEvents() {
     }
   });
   updateBadge();
+}
+
+// Браузер не дал автозапуск звука собеседников — просим нажать кнопку (нужен жест пользователя).
+function showUpdatePrompt() {
+  if ($('#updatePrompt')) return;
+  const b = document.createElement('button');
+  b.id = 'updatePrompt';
+  b.className = 'audio-prompt update-prompt';
+  b.textContent = '✨ Вышла новая версия — обновить';
+  b.onclick = async () => {
+    if (R.current() && !confirm('Идёт звонок. Обновить и выйти из него?')) return;
+    await flush();
+    location.reload();
+  };
+  document.body.append(b);
+}
+
+function showAudioPrompt() {
+  if ($('#audioPrompt')) return;
+  const b = document.createElement('button');
+  b.id = 'audioPrompt';
+  b.className = 'audio-prompt';
+  b.textContent = '🔊 Включить звук';
+  b.onclick = () => {
+    try {
+      R.resumeAudio?.();
+    } catch (e) {
+      console.error('resumeAudio', e);
+    }
+    b.remove();
+  };
+  document.body.appendChild(b);
 }
 
 // Клавиатура на телефоне: высота по видимой области (iOS не уменьшает 100dvh).

@@ -5,7 +5,10 @@ let idbP = null;
 let SQL = null;
 let db = null;
 let saveTimer = null;
-let saving = Promise.resolve();
+let saving = Promise.resolve(true); // последняя запись снимка: true — записан, false — ошибка
+let writing = false;
+let queued = null;
+let soon = false;
 let dirty = false;
 
 function idb() {
@@ -78,6 +81,16 @@ const MIGRATIONS = [
    CREATE INDEX IF NOT EXISTS ix_out_rcpt ON outbox(rcpt);
    CREATE TABLE IF NOT EXISTS ctl(id INTEGER PRIMARY KEY AUTOINCREMENT, rcpt TEXT NOT NULL, body TEXT NOT NULL);
    CREATE TABLE IF NOT EXISTS tomb(id TEXT PRIMARY KEY);`,
+  // 3 — подпись сообщений канала (sig) и метка времени, под которой автор подписал (sts);
+  // заодно лечим то, что чужие пиры успели записать до проверок: цвета вне 0..7 и метки из будущего.
+  `ALTER TABLE messages ADD COLUMN sig TEXT;
+   ALTER TABLE messages ADD COLUMN sts INTEGER;
+   UPDATE groups SET color = ((color % 8) + 8) % 8 WHERE color < 0 OR color > 7;
+   UPDATE contacts SET color = ((color % 8) + 8) % 8 WHERE color < 0 OR color > 7;
+   UPDATE groups SET upd = strftime('%s', 'now') * 1000 WHERE upd > strftime('%s', 'now') * 1000 + 60000;
+   UPDATE members SET joined = strftime('%s', 'now') * 1000 WHERE joined > strftime('%s', 'now') * 1000 + 60000;
+   UPDATE members SET left = strftime('%s', 'now') * 1000 WHERE left > strftime('%s', 'now') * 1000 + 60000;
+   UPDATE channels SET deleted = strftime('%s', 'now') * 1000 WHERE deleted > strftime('%s', 'now') * 1000 + 60000;`,
 ];
 
 export async function openDb() {
@@ -109,19 +122,50 @@ function migrate() {
 
 function scheduleSave() {
   dirty = true;
-  clearTimeout(saveTimer);
-  saveTimer = setTimeout(flush, 400);
+  // В фоне таймеры замедляются, а вкладку могут выгрузить: пишем сразу. Но не синхронно —
+  // run() бывает внутри tx(), а export() посреди транзакции падает. Микрозадача — уже после COMMIT.
+  if (typeof document !== 'undefined' && document.hidden) {
+    if (!soon) {
+      soon = true;
+      queueMicrotask(() => {
+        soon = false;
+        flush();
+      });
+    }
+    return;
+  }
+  // Первая запись ставит таймер, следующие его не откладывают: поток записей не мешает сохранению.
+  if (!saveTimer) saveTimer = setTimeout(flush, 400);
 }
 
-// Сохранения выстраиваются в цепочку: более старый снимок никогда не перезапишет новый.
+// Записывает снимок в IndexedDB. Промис -> true, когда всё изменённое до вызова записано, false при ошибке.
+// Одновременно идёт одна запись; изменения, сделанные во время неё, уходят следующим одним снимком.
 export function flush() {
   clearTimeout(saveTimer);
+  saveTimer = null;
   if (!db || !dirty) return saving;
+  if (writing) {
+    queued ||= saving.then(() => {
+      queued = null;
+      return flush();
+    });
+    return queued;
+  }
   dirty = false;
+  writing = true;
   const bytes = db.export();
-  saving = saving
-    .then(() => idbReq('kv', 'readwrite', (s) => s.put(bytes.buffer, 'db')))
-    .catch((e) => console.error('Не удалось сохранить базу', e));
+  saving = idbReq('kv', 'readwrite', (s) => s.put(bytes.buffer, 'db'))
+    .then(
+      () => true,
+      (e) => {
+        dirty = true; // повторим при следующем flush
+        console.error('Не удалось сохранить базу', e);
+        return false;
+      }
+    )
+    .finally(() => {
+      writing = false;
+    });
   return saving;
 }
 
@@ -176,6 +220,7 @@ export async function importBytes(bytes) {
 export async function wipe() {
   db = null;
   clearTimeout(saveTimer);
+  saveTimer = null;
   await saving;
   await idbReq('kv', 'readwrite', (s) => s.clear());
   await idbReq('media', 'readwrite', (s) => s.clear());
