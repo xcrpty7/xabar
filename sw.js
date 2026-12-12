@@ -2,7 +2,7 @@
 // Все файлы релиза кэшируются одним набором и отдаются из него: новый store.js никогда не встретится
 // со старым crypto.js (иначе импорт падает и приложение не стартует), а запуск мгновенный даже без сети.
 // При каждом релизе поднимать VERSION: браузер скачает новый набор в фоне, приложение предложит «Обновить».
-const VERSION = 4;
+const VERSION = 5;
 const CACHE = 'xabar-v' + VERSION;
 const ASSETS = [
   './', 'manifest.webmanifest', 'css/app.css', 'css/chat.css', 'css/stage.css',

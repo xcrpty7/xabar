@@ -1,0 +1,56 @@
+{
+  "name": "xabar-desktop",
+  "productName": "Xabar",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Xabar — P2P-мессенджер для macOS",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "dist": "electron-builder --mac dmg --arm64"
+  },
+  "devDependencies": {
+    "electron": "45.7.0",
+    "electron-builder": "26.18.0"
+  },
+  "build": {
+    "appId": "uz.xcrpty7.xabar",
+    "productName": "Xabar",
+    "copyright": "© 2026 xcrpty7",
+    "artifactName": "Xabar-${arch}.${ext}",
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
+    "files": [
+      "main.js",
+      "preload.js",
+      "package.json"
+    ],
+    "mac": {
+      "category": "public.app-category.social-networking",
+      "target": [
+        {
+          "target": "dmg",
+          "arch": [
+            "arm64"
+          ]
+        }
+      ],
+      "icon": "build/icon.png",
+      "identity": "-",
+      "hardenedRuntime": false,
+      "gatekeeperAssess": false,
+      "darkModeSupport": true,
+      "extendInfo": {
+        "NSMicrophoneUsageDescription": "Xabar нужен микрофон для звонков и голосовых сообщений.",
+        "NSCameraUsageDescription": "Xabar нужна камера для видеозвонков.",
+        "NSAudioCaptureUsageDescription": "Xabar передаёт звук компьютера, когда вы показываете экран в звонке."
+      }
+    },
+    "dmg": {
+      "title": "Xabar",
+      "writeUpdateInfo": false
+    }
+  }
+}

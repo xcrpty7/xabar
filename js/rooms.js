@@ -541,10 +541,13 @@ export async function toggleScreen() {
   if (!canShare()) return ctx.toast('Этот браузер не умеет показывать экран (на телефоне — только смотреть)');
   let s;
   try {
+    // Системный звук (Mac-приложение, Windows) включал бы и голоса собеседников, которые играет наша же
+    // страница, — у них было бы эхо. restrictOwnAudio убирает звук нашей страницы; не умеет — системный не берём.
+    const own = !!navigator.mediaDevices.getSupportedConstraints?.().restrictOwnAudio;
     s = await navigator.mediaDevices.getDisplayMedia({
       video: { frameRate: { ideal: 30, max: 60 }, width: { max: 1920 }, height: { max: 1080 } },
-      audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
-      selfBrowserSurface: 'exclude', surfaceSwitching: 'include', systemAudio: 'include',
+      audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false, ...(own ? { restrictOwnAudio: true } : {}) },
+      selfBrowserSurface: 'exclude', surfaceSwitching: 'include', systemAudio: own ? 'include' : 'exclude',
     });
   } catch {
     return;

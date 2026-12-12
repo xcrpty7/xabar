@@ -207,6 +207,8 @@ input, textarea, select { font: inherit; color: inherit; }
 .rows { display: flex; flex-direction: column; }
 .row { display: flex !important; flex-direction: row !important; align-items: center; gap: 14px; padding: 10px 8px; border-radius: 4px; text-align: left; color: var(--text) !important; font-size: 15px !important; text-transform: none !important; font-weight: 500 !important; letter-spacing: 0 !important; cursor: pointer; }
 .row:hover { background: var(--hover); } .row span { flex: 1; } .row .ic { color: var(--muted); }
+.row small { display: block; margin-top: 2px; color: var(--muted); font-size: 12.5px; font-weight: 400; line-height: 1.35; }
+a.row { text-decoration: none; }
 .row.danger, .row.danger .ic { color: var(--red) !important; }
 .switch { width: 40px; height: 24px; border-radius: 12px; background: var(--faint); position: relative; transition: background .2s; flex: none; }
 .switch::after { content: ''; position: absolute; left: 3px; top: 3px; width: 18px; height: 18px; border-radius: 50%; background: #fff; transition: transform .2s var(--ease); }

@@ -1,6 +1,8 @@
 # Xabar — P2P-мессенджер в стиле Discord
 
-Живая версия: **https://xcrpty7.github.io/xabar/**
+Живая версия: **https://xcrpty7.github.io/xabar/** · приложение для Mac (Apple Silicon): [Xabar-arm64.dmg](https://github.com/xcrpty7/xabar/releases/latest/download/Xabar-arm64.dmg)
+
+> Mac без подписи Apple: при первом запуске «Системные настройки → Конфиденциальность и безопасность → Всё равно открыть». Дальше открывается как обычно.
 
 Чистый HTML + CSS + JS, без сборки и без своего сервера. Ставится как приложение из Chrome.
 

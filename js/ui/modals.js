@@ -9,6 +9,7 @@ import { ui } from './state.js';
 
 const { state } = S;
 let installEvt = null;
+const MAC_DMG = 'https://github.com/xcrpty7/xabar/releases/latest/download/Xabar-arm64.dmg';
 window.addEventListener('beforeinstallprompt', (e) => {
   e.preventDefault();
   installEvt = e;
@@ -304,6 +305,9 @@ export async function safety(u) {
 export async function settings() {
   const me = state.me;
   const standalone = matchMedia('(display-mode: standalone)').matches;
+  // Приложение для Mac (Electron) открывает этот же сайт — внутри него кнопки установки не нужны.
+  const desktop = /Electron\//.test(navigator.userAgent);
+  const mac = /Mac/.test(navigator.platform || '') && !/iPhone|iPad/.test(navigator.userAgent) && navigator.maxTouchPoints < 2;
   const d = R.devices();
   let list = [];
   try {
@@ -336,7 +340,8 @@ export async function settings() {
       <div class="rows">
         <button class="row" id="stTheme">${ic('moon')}<span>Тёмная тема</span><i class="switch ${document.documentElement.dataset.theme === 'dark' ? 'on' : ''}"></i></button>
         <button class="row" id="stNotif">${ic('bell')}<span>Уведомления</span><i class="switch ${window.Notification?.permission === 'granted' ? 'on' : ''}"></i></button>
-        ${standalone ? '' : `<button class="row" id="stInstall">${ic('install')}<span>Установить приложение</span></button>`}
+        ${standalone || desktop ? '' : `<button class="row" id="stInstall">${ic('install')}<span>Установить приложение</span></button>`}
+        ${mac && !desktop ? `<a class="row" href="${MAC_DMG}" download>${ic('download')}<span>Скачать для Mac (.dmg)<small>Apple Silicon. Первый запуск: Системные настройки → Конфиденциальность и безопасность → «Всё равно открыть»</small></span></a>` : ''}
       </div>
     </section>
     <section class="set">
