@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
-  <meta name="theme-color" content="#17181d">
-  <meta name="description" content="Xabar — быстрый P2P-мессенджер в браузере: чаты, голосовые, звонки, SQLite.">
+  <meta name="theme-color" content="#1e1f22">
+  <meta name="description" content="Xabar — P2P-мессенджер в браузере: серверы с каналами, голосовые комнаты, демонстрация экрана, SQLite.">
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
@@ -13,64 +13,59 @@
   <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="icons/icon-192.png">
   <link rel="stylesheet" href="css/app.css">
+  <link rel="stylesheet" href="css/chat.css">
+  <link rel="stylesheet" href="css/stage.css">
   <script src="vendor/sql-wasm.js" defer></script>
   <script src="vendor/peerjs.min.js" defer></script>
   <script type="module" src="js/app.js"></script>
 </head>
 <body>
   <div id="app" class="app">
+    <nav class="rail" id="rail" aria-label="Серверы"></nav>
     <aside class="side">
-      <header class="side-head">
-        <button class="icon-btn" id="menuBtn" aria-label="Настройки"></button>
-        <div class="search"><span id="searchIc"></span><input id="q" type="search" placeholder="Поиск" autocomplete="off"></div>
-      </header>
-      <div id="netState" class="net-state show">Подключение…</div>
-      <ul id="chats" class="chats"></ul>
-      <button class="fab" id="fab" aria-label="Новый чат"></button>
+      <header class="side-head" id="sideHead"></header>
+      <div class="side-body" id="sideBody"></div>
+      <div class="voice-panel" id="voicePanel"></div>
+      <div class="user-panel" id="userPanel"></div>
     </aside>
-
-    <main class="main">
-      <div class="empty" id="empty"><span>Выберите чат, чтобы начать общение</span></div>
-      <section class="chat" id="chat">
-        <header class="chat-head">
-          <button class="icon-btn back" id="backBtn" aria-label="Назад"></button>
-          <div id="headAva"></div>
-          <div class="who"><b id="headName"></b><small id="headStatus"></small></div>
-          <button class="icon-btn" id="audioBtn" aria-label="Позвонить"></button>
-          <button class="icon-btn" id="videoBtn" aria-label="Видеозвонок"></button>
-        </header>
-        <div class="msgs" id="msgs"></div>
-        <div class="composer-wrap">
-          <div class="reply-bar" id="replyBar">
-            <span id="replyIc"></span>
-            <div><b id="replyWho"></b><span id="replyText"></span></div>
-            <button class="icon-btn" id="replyClose" aria-label="Отменить ответ"></button>
-          </div>
-          <div class="composer" id="composer">
-            <div class="field">
-              <button class="icon-btn" id="emojiBtn" aria-label="Эмодзи"></button>
-              <textarea id="input" rows="1" placeholder="Сообщение" enterkeyhint="send"></textarea>
-              <button class="icon-btn" id="attachBtn" aria-label="Фото"></button>
-              <div class="rec" id="rec">
-                <i class="rec-dot"></i><span id="recTime">0:00</span>
-                <div class="rec-wave" id="recWave"></div>
-                <button class="icon-btn" id="recCancel" aria-label="Удалить запись"></button>
+    <main class="main" id="main">
+      <header class="main-head" id="mainHead"></header>
+      <div class="banner" id="banner"></div>
+      <div class="content">
+        <section class="stage" id="stage"></section>
+        <section class="chat" id="chat">
+          <div class="msgs" id="msgs"></div>
+          <div class="composer-wrap" id="composerWrap">
+            <div class="reply-bar" id="replyBar"></div>
+            <div class="composer" id="composer">
+              <div class="field">
+                <button class="icon-btn" id="attachBtn" aria-label="Прикрепить фото"></button>
+                <textarea id="input" rows="1" enterkeyhint="send" maxlength="4000"></textarea>
+                <button class="icon-btn" id="emojiBtn" aria-label="Эмодзи"></button>
+                <div class="rec" id="rec">
+                  <i class="rec-dot"></i><span id="recTime">0:00</span>
+                  <div class="rec-wave" id="recWave"></div>
+                  <button class="icon-btn" id="recCancel" aria-label="Удалить запись"></button>
+                </div>
               </div>
+              <button class="send-btn" id="sendBtn" aria-label="Отправить или записать голосовое"></button>
+              <button class="send-btn rec-send" id="recSend" aria-label="Отправить голосовое"></button>
+              <div class="emoji" id="emoji"></div>
             </div>
-            <button class="send-btn" id="sendBtn" aria-label="Отправить или записать голосовое"></button>
-            <button class="send-btn rec-send" id="recSend" aria-label="Отправить голосовое"></button>
-            <div class="emoji" id="emoji"></div>
+            <div class="typing" id="typing"></div>
+            <input type="file" id="file" accept="image/*" multiple hidden>
           </div>
-          <input type="file" id="file" accept="image/*" multiple hidden>
-        </div>
-      </section>
+        </section>
+        <aside class="members" id="members"></aside>
+      </div>
+      <div class="empty" id="empty"></div>
     </main>
   </div>
 
-  <div class="call" id="call"></div>
+  <div class="incoming" id="incoming"></div>
   <div class="modal" id="modal"><div class="modal-box" id="modalBox"></div></div>
   <div class="ctx" id="ctx"></div>
   <div class="viewer" id="viewer"></div>
-  <div class="toast" id="toast"></div>
+  <div class="toast" id="toast" role="status"></div>
 </body>
 </html>

@@ -71,7 +71,7 @@ function waveform(levels, n) {
 let actx = null;
 let ringTimer = null;
 
-function tone(freqs, len, vol = 0.07) {
+export function tone(freqs, len, vol = 0.07) {
   try {
     actx = actx || new (window.AudioContext || window.webkitAudioContext)();
     if (actx.state === 'suspended') actx.resume();

@@ -1,8 +1,9 @@
 // Service worker: офлайн-оболочка приложения + клик по уведомлению.
-const CACHE = 'xabar-v1';
+const CACHE = 'xabar-v2';
 const ASSETS = [
-  './', 'index.html', 'manifest.webmanifest', 'css/app.css',
-  'js/app.js', 'js/db.js', 'js/net.js', 'js/store.js', 'js/util.js', 'js/media.js', 'js/call.js',
+  './', 'index.html', 'manifest.webmanifest', 'css/app.css', 'css/chat.css', 'css/stage.css',
+  'js/app.js', 'js/db.js', 'js/net.js', 'js/store.js', 'js/rooms.js', 'js/crypto.js', 'js/util.js', 'js/media.js',
+  'js/ui/state.js', 'js/ui/nav.js', 'js/ui/chat.js', 'js/ui/stage.js', 'js/ui/modals.js',
   'vendor/sql-wasm.js', 'vendor/sql-wasm.wasm', 'vendor/peerjs.min.js',
   'icons/icon.svg', 'icons/icon-192.png', 'icons/icon-512.png',
 ];
@@ -36,13 +37,13 @@ self.addEventListener('fetch', (e) => {
 
 self.addEventListener('notificationclick', (e) => {
   e.notification.close();
-  const u = e.notification.data && e.notification.data.u;
+  const data = e.notification.data || null;
   e.waitUntil(
     self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((list) => {
       const w = list[0];
       if (w) {
         w.focus();
-        if (u) w.postMessage({ open: u });
+        if (data) w.postMessage({ open: data });
         return;
       }
       return self.clients.openWindow('./');
